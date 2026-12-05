@@ -1,7 +1,7 @@
 """Self-update: find the latest GitHub release, download and verify it, install it.
 
-Standard library only and Qt-free, so it can run in worker threads and from the
-command line (`TunnelFlare --update --check | --install`).
+Qt-free, so it can run in worker threads and from the command line
+(`TunnelFlare --update --check | --install`).
 """
 
 import argparse
@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+import psutil
 
 from tunnelflare_backend import __version__
 from tunnelflare_backend.config_manager import default_config_dir
@@ -442,6 +445,16 @@ def _mac_bundle():
     return Path(sys.executable).parents[2]
 
 
+def _other_processes_in(bundle):
+    """PIDs of other processes whose executable lies inside bundle: an open TunnelFlare."""
+    root = str(bundle.resolve()) + os.sep
+    return [
+        proc.info["pid"]
+        for proc in psutil.process_iter(["pid", "exe"])
+        if proc.info["pid"] != os.getpid() and (proc.info["exe"] or "").startswith(root)
+    ]
+
+
 def install_support():
     """(supported, reason): can this copy replace itself? reason is user-facing ("" if supported)."""
     if not getattr(sys, "frozen", False):
@@ -468,6 +481,14 @@ def install_support():
             return False, "TunnelFlare is not running from an app bundle, so it can't update itself."
         if "AppTranslocation" in bundle.parts or not _dir_writable(bundle.parent):
             return False, "Move TunnelFlare to the Applications folder to enable automatic updates."
+        # The helper replaces the bundle once *this* process exits; an open app window
+        # would keep running from a deleted bundle and crash on its next file access.
+        running = _other_processes_in(bundle)
+        if running:
+            return False, (
+                f"TunnelFlare is open (process {running[0]}). Quit it first, or update from its "
+                "tray menu with Check for Updates…"
+            )
         return True, ""
 
     if os_name == "linux":
@@ -586,7 +607,8 @@ def _install_appimage(package, relaunch, wait_pid):
             shutil.copyfileobj(source, out, 1024 * 1024)
             out.flush()
             os.fsync(out.fileno())
-        os.chmod(temp_name, 0o755)
+        # Keep the AppImage's permissions; the owner must still be able to run it
+        os.chmod(temp_name, stat.S_IMODE(target.stat().st_mode) | stat.S_IXUSR)
         os.replace(temp_name, target)
     except OSError as exc:
         Path(temp_name).unlink(missing_ok=True)
