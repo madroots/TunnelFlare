@@ -388,7 +388,7 @@ def test_install_support_macos_refuses_while_the_app_is_open(tmp_path, monkeypat
     # A real process running from inside the bundle stands in for the open app window
     bundle = make_mac_bundle(tmp_path / "Applications", monkeypatch)
     executable = bundle / "Contents" / "MacOS" / "TunnelFlare"
-    shutil.copy2(shutil.which("sleep"), executable)
+    shutil.copy(shutil.which("sleep"), executable)  # not copy2: macOS refuses to copy /bin's flags
     open_app = subprocess.Popen([str(executable), "60"])
     try:
         assert wait_for(lambda: not updater.install_support()[0])
