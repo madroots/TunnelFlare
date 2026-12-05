@@ -2,7 +2,7 @@ name: Build TunnelFlare
 
 on:
   push:
-    branches: [main, windows-compatibility]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
