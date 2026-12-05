@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -382,6 +383,24 @@ def test_install_support_macos(tmp_path, monkeypatch, frozen):
     assert updater.install_support() == (True, "")
 
 
+@posix_only
+def test_install_support_macos_refuses_while_the_app_is_open(tmp_path, monkeypatch, frozen):
+    # A real process running from inside the bundle stands in for the open app window
+    bundle = make_mac_bundle(tmp_path / "Applications", monkeypatch)
+    executable = bundle / "Contents" / "MacOS" / "TunnelFlare"
+    shutil.copy(shutil.which("sleep"), executable)  # not copy2: macOS refuses to copy /bin's flags
+    open_app = subprocess.Popen([str(executable), "60"])
+    try:
+        assert wait_for(lambda: not updater.install_support()[0])
+        supported, reason = updater.install_support()
+        assert f"process {open_app.pid}" in reason
+        assert "Quit it first" in reason
+    finally:
+        open_app.kill()
+        open_app.wait()
+    assert updater.install_support() == (True, "")
+
+
 def test_install_support_macos_translocated(tmp_path, monkeypatch, frozen):
     make_mac_bundle(tmp_path / "AppTranslocation" / "1A2B" / "d", monkeypatch)
     supported, reason = updater.install_support()
@@ -642,11 +661,13 @@ def appimage(tmp_path, monkeypatch, linux, frozen):
     target = tmp_path / "My Apps" / "TunnelFlare-0.2.1-linux-x86_64.AppImage"
     target.parent.mkdir()
     target.write_text("old")
+    target.chmod(0o755)  # the AppImage that is running
     monkeypatch.setenv("APPIMAGE", str(target))
     return target
 
 
 def test_appimage_replaced_without_relaunch(tmp_path, appimage, fake_popen):
+    appimage.chmod(0o750)
     package = tmp_path / LINUX_ASSET
     package.write_bytes(b"new appimage")
 
@@ -655,7 +676,7 @@ def test_appimage_replaced_without_relaunch(tmp_path, appimage, fake_popen):
     assert appimage.read_bytes() == b"new appimage"
     assert [p.name for p in appimage.parent.iterdir()] == [appimage.name]
     if POSIX:
-        assert stat.S_IMODE(appimage.stat().st_mode) == 0o755
+        assert stat.S_IMODE(appimage.stat().st_mode) == 0o750  # its permissions are kept
     assert fake_popen == []
 
 
