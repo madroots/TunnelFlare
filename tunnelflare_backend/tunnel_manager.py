@@ -21,6 +21,30 @@ DEBUG_LOG_LIMIT = 1024 * 1024  # trim debug.log beyond 1 MiB ...
 DEBUG_LOG_KEEP = 256 * 1024  # ... down to its last 256 KiB
 
 
+def process_start_stamp(pid):
+    """When process pid started, as a token that stays the same for its whole life.
+
+    Linux: the starttime field of /proc/<pid>/stat (clock ticks since boot).
+    psutil's create_time() adds the current boot time, which moves whenever the
+    wall clock is set (NTP correction, resume, manual change). Elsewhere psutil's
+    create_time() is the absolute start time the kernel recorded.
+    Raises OSError or psutil.NoSuchProcess if the process is gone.
+    """
+    if sys.platform.startswith("linux"):
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        # Fields after the ")" closing the command name start at field 3; starttime is field 22
+        return "t" + stat.rsplit(")", 1)[1].split()[19]
+    return repr(psutil.Process(pid).create_time())
+
+
+def same_start(stamp, pid):
+    """True if pid is the process that started at stamp (from process_start_stamp)."""
+    if stamp.startswith("t"):
+        return process_start_stamp(pid) == stamp
+    # A wall-clock create_time: written by this version on macOS/Windows, or by 0.4.0 and older
+    return abs(psutil.Process(pid).create_time() - float(stamp)) < 1.0
+
+
 class TunnelManager:
     def __init__(self):
         self.config_manager = ConfigManager()
@@ -201,8 +225,8 @@ class TunnelManager:
             # manageable even if the app exits now, and a reused PID is never
             # mistaken for it later.
             try:
-                started = psutil.Process(process.pid).create_time()
-            except psutil.NoSuchProcess:
+                started = process_start_stamp(process.pid)
+            except (OSError, psutil.NoSuchProcess):
                 started = None  # exited already; reported below
             if started is not None:
                 staged_pid_file = pid_file.with_name(pid_file.name + ".tmp")
@@ -277,13 +301,14 @@ class TunnelManager:
     def _tunnel_process(self, pid_file):
         """The live cloudflared process recorded in pid_file, or None if it has exited.
 
-        PID files hold "<pid> <create_time>": after a crash or reboot the PID can
-        belong to an unrelated process, which must never be reported or terminated.
+        PID files hold "<pid> <start stamp>" (see process_start_stamp): after a crash
+        or reboot the PID can belong to an unrelated process, which must never be
+        reported or terminated.
         """
         try:
             fields = pid_file.read_text().split()
             pid = int(fields[0])
-            started = float(fields[1]) if len(fields) > 1 else None
+            started = fields[1] if len(fields) > 1 else None
             proc = psutil.Process(pid)
             if proc.status() == psutil.STATUS_ZOMBIE:
                 self._reap(pid)
@@ -291,7 +316,7 @@ class TunnelManager:
             if started is None:
                 # PID file from an older version: trust only a cloudflared process
                 return proc if "cloudflared" in proc.name().lower() else None
-            return proc if abs(proc.create_time() - started) < 1.0 else None
+            return proc if same_start(started, pid) else None
         except (IndexError, ValueError, OSError, psutil.Error):
             return None
 

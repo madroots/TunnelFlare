@@ -500,6 +500,28 @@ def _helper_env():
     return env
 
 
+def downloads_dir():
+    """Parent folder of every update download; remove_downloads() empties it."""
+    return default_config_dir() / "updates"
+
+
+def new_download_dir():
+    """A fresh folder for one update download."""
+    root = downloads_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=root))
+
+
+def remove_downloads():
+    """Delete the packages of earlier updates, installed or abandoned.
+
+    Run at startup: by then the installer of the update that started this version
+    has finished with its package. A Windows installer that is still running keeps
+    its file locked, so that file goes on the next startup.
+    """
+    shutil.rmtree(downloads_dir(), ignore_errors=True)
+
+
 def _spawn(cmd, **kwargs):
     kwargs.setdefault("stdout", subprocess.DEVNULL)
     kwargs.setdefault("stderr", subprocess.DEVNULL)
@@ -680,7 +702,7 @@ def run_cli(argv):
         _print(reason, file=sys.stderr)
         return 1
 
-    dest = tempfile.mkdtemp(prefix="tunnelflare-update-")
+    dest = new_download_dir()
     try:
         package = download_release(
             release, dest, progress=None if args.quiet else _ProgressPrinter(release.asset_name)

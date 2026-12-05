@@ -1,5 +1,4 @@
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -24,6 +23,7 @@ WIDTH = 420
 MIN_HEIGHT = 600  # fits a 1280x720 screen with a taskbar
 PREFERRED_HEIGHT = 700
 UPDATE_CHECK_INTERVAL = 24 * 3600
+UPDATE_TIMER_MS = 3600 * 1000  # how often a running app sees if the daily check is due
 STARTING, STOPPING = "Starting…", "Stopping…"
 
 
@@ -86,7 +86,12 @@ class MainWindow(QMainWindow):
         self.refresh_timer.start(2000)
 
         self.refresh_current_view()
-        self._schedule_update_check()
+        updater.remove_downloads()
+        # The app lives in the tray for weeks: the daily check must not depend on a restart
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self._auto_check_for_updates)
+        self.update_timer.start(UPDATE_TIMER_MS)
+        QTimer.singleShot(5000, self, self._auto_check_for_updates)
 
     def setup_ui(self):
         self.setWindowTitle("TunnelFlare")
@@ -322,11 +327,12 @@ class MainWindow(QMainWindow):
 
     # Updates ------------------------------------------------------------------
 
-    def _schedule_update_check(self):
+    def _auto_check_for_updates(self):
+        """Check once a day; a failed check is retried on the next timer tick."""
         if not getattr(sys, "frozen", False) or not self.config_manager.get("auto_update_check", True):
             return
         if time.time() - self.config_manager.get("last_update_check", 0) > UPDATE_CHECK_INTERVAL:
-            QTimer.singleShot(5000, lambda: self.check_for_updates(manual=False))
+            self.check_for_updates(manual=False)
 
     def check_for_updates(self, manual=True):
         if self._update_checking:
@@ -397,7 +403,7 @@ class MainWindow(QMainWindow):
 
         def run():
             try:
-                folder = Path(tempfile.mkdtemp(prefix="tunnelflare-update-"))
+                folder = updater.new_download_dir()
                 package = updater.download_release(release, folder, progress=self.update_progress.emit)
                 self.update_downloaded.emit(str(package), "")
             except updater.UpdateError as exc:

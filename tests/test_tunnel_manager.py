@@ -8,7 +8,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from tunnelflare_backend.tunnel_manager import DEBUG_LOG_KEEP, TunnelManager
+from tunnelflare_backend.tunnel_manager import DEBUG_LOG_KEEP, TunnelManager, process_start_stamp
 
 
 def wait_until(predicate, timeout=15.0):
@@ -103,18 +103,37 @@ def test_reused_pid_is_never_reported_or_terminated(manager):
     try:
         # The tunnel that wrote this PID file is gone and its PID now belongs to
         # an unrelated process, which started at a different time.
-        record = f"{bystander.pid} {psutil.Process(bystander.pid).create_time() - 3600}"
+        stamp = process_start_stamp(bystander.pid)
+        earlier = f"t{int(stamp[1:]) - 100}" if stamp.startswith("t") else repr(float(stamp) - 3600)
+        legacy = psutil.Process(bystander.pid).create_time() - 3600  # PID files of 0.4.0 and older
         pid_file = manager.tunnels_dir / "ghost.pid"
 
-        pid_file.write_text(record)
-        assert manager.get_active_tunnels() == []
+        for record in (f"{bystander.pid} {earlier}", f"{bystander.pid} {legacy}"):
+            pid_file.write_text(record)
+            assert manager.get_active_tunnels() == []
 
-        pid_file.write_text(record)
-        manager.stop_tunnel("ghost")
-        assert bystander.poll() is None
+            pid_file.write_text(record)
+            manager.stop_tunnel("ghost")
+            assert bystander.poll() is None
     finally:
         bystander.kill()
         bystander.wait()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="psutil's Linux create_time follows the clock")
+def test_running_tunnel_survives_a_wall_clock_change(manager, fake_cloudflared, monkeypatch):
+    tunnel_id = manager.start_tunnel("api", 3000)
+    assert wait_until(lambda: status_of(manager, "api") == "Running")
+
+    # Setting the clock (NTP after resume, by hand) moves the boot time that psutil
+    # adds to every process start time on Linux.
+    real_boot_time = psutil._pslinux.boot_time
+    monkeypatch.setattr(psutil._pslinux, "boot_time", lambda: real_boot_time() + 30)
+
+    [tunnel] = manager.get_active_tunnels()
+    assert tunnel["status"] == "Running"
+    assert manager.stop_tunnel(tunnel_id)
+    assert not psutil.pid_exists(tunnel["pid"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="only POSIX keeps exited children as zombies")

@@ -1,12 +1,14 @@
 import re
 import socket
+import sys
+import time
 
 import pytest
 import qrcode
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QSystemTrayIcon
 
-from tunnelflare_backend import updater
+from tunnelflare_backend import __version__, updater
 from tunnelflare_gui import selftest
 from tunnelflare_gui.application import create_application
 from tunnelflare_gui.dialogs import message_dialog
@@ -387,6 +389,31 @@ def test_found_update_shows_a_banner_until_dismissed(window, qtbot, monkeypatch)
     window.home_view._dismiss_update()
     assert not banner.isVisibleTo(window.home_view)
     assert window.config_manager.get("dismissed_update") == "9.9.9"
+
+
+def test_tray_session_checks_daily_and_startup_clears_old_downloads(app, qtbot, monkeypatch):
+    from tunnelflare_gui.main_window import UPDATE_CHECK_INTERVAL, MainWindow
+
+    leftover = updater.new_download_dir() / "TunnelFlare-0.4.0-windows-x64-setup.exe"
+    leftover.write_bytes(b"installer of the update that started this version")
+    main_window = MainWindow()
+    qtbot.addWidget(main_window)
+    try:
+        assert not updater.downloads_dir().exists()
+
+        checks = []
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(updater, "check_for_update", lambda current, timeout=15: checks.append(current))
+        main_window.config_manager.set("last_update_check", time.time())
+        main_window.update_timer.timeout.emit()
+        assert not main_window._update_checking  # checked today already
+
+        # Days later, still in the tray: the next timer tick runs the daily check
+        main_window.config_manager.set("last_update_check", time.time() - UPDATE_CHECK_INTERVAL - 60)
+        main_window.update_timer.timeout.emit()
+        qtbot.waitUntil(lambda: checks == [__version__] and not main_window._update_checking, timeout=5_000)
+    finally:
+        close_window(main_window)
 
 
 def test_qr_image_paints_the_encoded_matrix(app):
